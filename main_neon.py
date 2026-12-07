@@ -11,6 +11,7 @@ from timezonefinder import TimezoneFinder
 from db_neon import Database
 from polymarket import extract_icao, get_active_temperature_markets
 from services.metar_neon import MetarService
+from services.icon_neon import ICON_DETERMINISTIC, ICON_ENSEMBLE, IconService
 from services.openmeteo_neon import OpenMeteoService
 
 logging.basicConfig(
@@ -63,11 +64,15 @@ async def main() -> None:
     await db.connect()
     openmeteo = OpenMeteoService(db)
     metar = MetarService(db)
+    icon = IconService(db, ICON_DETERMINISTIC)
+    icon_eps = IconService(db, ICON_ENSEMBLE)
     try:
         await asyncio.gather(
             run_markets(db),
             openmeteo.run(),
             metar.run(),
+            icon.run(),
+            icon_eps.run(),
         )
     finally:
         await db.close()

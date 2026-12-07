@@ -31,3 +31,30 @@ CREATE TABLE IF NOT EXISTS openmeteo_forecasts (
     data                        TEXT NOT NULL,  -- full JSON response blob
     UNIQUE (city, model, last_run_availability_time)
 );
+
+-- DWD ICON forecasts from Open-Meteo (services/icon_neon.py). One row per city
+-- each time a run of any domain covering it (global / EU / D2) becomes available.
+CREATE TABLE IF NOT EXISTS icon_forecasts (
+    id                            BIGSERIAL PRIMARY KEY,
+    city                          TEXT NOT NULL,
+    model                         TEXT NOT NULL,  -- icon_seamless
+    fetched_at                    TEXT NOT NULL,  -- UTC ISO8601
+    last_run_initialisation_time TEXT NOT NULL,  -- UTC ISO8601, most recent domain
+    last_run_availability_time   TEXT NOT NULL,  -- UTC ISO8601
+    horizon                       INTEGER NOT NULL,  -- forecast_days from today 00 UTC
+    data                          TEXT NOT NULL,  -- full JSON response + icon_runs
+    UNIQUE (city, model, last_run_availability_time)
+);
+
+-- Same as icon_forecasts for the ensemble (control + temperature_2m_memberNN).
+CREATE TABLE IF NOT EXISTS icon_ensemble_forecasts (
+    id                            BIGSERIAL PRIMARY KEY,
+    city                          TEXT NOT NULL,
+    model                         TEXT NOT NULL,  -- icon_seamless_eps
+    fetched_at                    TEXT NOT NULL,
+    last_run_initialisation_time TEXT NOT NULL,
+    last_run_availability_time   TEXT NOT NULL,
+    horizon                       INTEGER NOT NULL,
+    data                          TEXT NOT NULL,
+    UNIQUE (city, model, last_run_availability_time)
+);

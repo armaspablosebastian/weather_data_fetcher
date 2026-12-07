@@ -16,6 +16,15 @@ SCHEMA_PATH = Path(__file__).parent / "schema_postgres.sql"
 CREDS_FILE = Path(__file__).parent / "postgress.txt"
 
 
+ICON_TABLES = {"icon_forecasts", "icon_ensemble_forecasts"}
+
+
+def _check_icon_table(table: str) -> None:
+    # table names can't be bound as query parameters, so only allow known ones
+    if table not in ICON_TABLES:
+        raise ValueError(f"unknown ICON table: {table}")
+
+
 def _load_dsn() -> str:
     dsn = os.environ.get("DATABASE_URL")
     if dsn:
@@ -104,6 +113,48 @@ class Database:
             "SELECT report_time FROM metar_observations WHERE icao = $1 ORDER BY report_time DESC LIMIT 1",
             icao,
         )
+
+    # --- icon_forecasts / icon_ensemble_forecasts ---
+
+    async def get_latest_icon_runs(self, table: str, model: str) -> dict[str, str]:
+        """Return {city: latest last_run_availability_time} stored for an ICON model."""
+        _check_icon_table(table)
+        rows = await self._pool.fetch(
+            f"""
+            SELECT city, max(last_run_availability_time) AS latest
+            FROM {table}
+            WHERE model = $1
+            GROUP BY city
+            """,
+            model,
+        )
+        return {r["city"]: r["latest"] for r in rows}
+
+    async def add_icon_forecast(
+        self,
+        table: str,
+        city: str,
+        model: str,
+        fetched_at: str,
+        last_run_initialisation_time: str,
+        last_run_availability_time: str,
+        horizon: int,
+        data: str,
+    ) -> bool:
+        """Insert an ICON forecast row. Returns True if it was new."""
+        _check_icon_table(table)
+        result = await self._pool.execute(
+            f"""
+            INSERT INTO {table}
+                (city, model, fetched_at, last_run_initialisation_time,
+                 last_run_availability_time, horizon, data)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (city, model, last_run_availability_time) DO NOTHING
+            """,
+            city, model, fetched_at, last_run_initialisation_time,
+            last_run_availability_time, horizon, data,
+        )
+        return result == "INSERT 0 1"
 
     async def get_latest_run_time(self, model: str) -> str | None:
         """Return the most recent last_run_availability_time stored for a model, or None."""
