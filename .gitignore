@@ -1,0 +1,20 @@
+# credenciales
+postgress.txt
+.env
+*.env
+
+# python
+.venv/
+__pycache__/
+*.pyc
+
+# bases locales (SQLite)
+*.db
+*.sqlite*
+
+# editor
+.vscode/
+EOF
+
+.claude/
+
