@@ -64,8 +64,34 @@ temps = d["hourly"]["temperature_2m"]  # °C
 # Tmax del día local: filtrar las horas del día local de la ciudad y tomar el máximo
 ```
 
-## Historia (pendiente)
+## Historia: `backfill_icon.py` → `icon_previous_runs`
 
-El servicio junta datos **de acá en adelante**. Para entrenar la EMOS hace falta historia, que se puede sacar de la [Previous Runs API](https://open-meteo.com/en/docs/previous-runs-api): para cada hora del pasado, qué pronosticaba ICON con 0–6 días de anticipación (`previous_day0..6`). La idea era una tabla `icon_previous_runs` (una fila por ciudad y día UTC, `UNIQUE (city, model, date)`) llenada por un `backfill_icon.py`, que no está en el repo.
+El servicio junta datos **de acá en adelante**. Para entrenar la EMOS hace falta historia, y Open-Meteo no guarda las corridas completas pasadas. Lo que tiene es la [Previous Runs API](https://open-meteo.com/en/docs/previous-runs-api): para cada hora del pasado, qué pronosticaba ICON con 0, 1, …, 6 días de anticipación. Por ejemplo, Londres el 1/12/2025 a las 14 UTC:
 
-Límites de esa historia: no son corridas (no hay hora de inicio ni de disponibilidad), de las 4 corridas diarias se ve una por día de anticipación, y `previous_day7` en adelante viene vacío para ICON.
+| `previous_day0` | `previous_day1` | `previous_day2` | `previous_day3` | `previous_day4` | `previous_day5` | `previous_day6` |
+|---|---|---|---|---|---|---|
+| 11.9 | 12.3 | 12.0 | 11.6 | 9.8 | 9.0 | 8.9 |
+
+`previous_day0` es la estimación más reciente que tuvo ICON para esa hora.
+
+**Una fila por ciudad y día UTC:**
+
+| Columna | Qué es |
+|---|---|
+| `city`, `model` | Como arriba (`icon_seamless`) |
+| `date` | Día UTC (`YYYY-MM-DD`). `UNIQUE (city, model, date)` |
+| `fetched_at` | Cuándo se bajó |
+| `data` | `{"time": [24 horas], "previous_day0": [24], …, "previous_day6": [24]}`, en °C |
+
+Solo guarda días UTC completos (hasta ayer), porque después sus valores no cambian. Para la máxima del día local de una ciudad, juntar las filas de los días UTC que lo cubren.
+
+```bash
+uv run python backfill_icon.py --dry-run --cities london   # probar (conexión de solo lectura)
+uv run python backfill_icon.py                             # desde 2025-12-01 (o --start) hasta ayer
+```
+
+Usa la misma conexión que la app (`DATABASE_URL` o `postgress.txt`) y crea la tabla si no existe. Es **incremental**: por ciudad, arranca el día siguiente al último guardado, así que correrlo una vez por día (cron) la mantiene al día, y si se corta, se vuelve a correr y sigue. El backfill inicial son ~53 ciudades × ~371 días ≈ 19.700 filas, unos minutos (~4 s por ciudad).
+
+### Límites de la historia
+- No son corridas: no hay hora de inicio ni de disponibilidad, y de las 4 corridas diarias se ve una por día de anticipación.
+- `previous_day7` en adelante viene vacío para ICON.

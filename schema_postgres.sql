@@ -58,3 +58,15 @@ CREATE TABLE IF NOT EXISTS icon_ensemble_forecasts (
     data                          TEXT NOT NULL,
     UNIQUE (city, model, last_run_availability_time)
 );
+
+-- ICON history from Open-Meteo's Previous Runs API (backfill_icon.py). One row per
+-- city and complete UTC day: what icon_seamless forecast for each hour 0..6 days ahead.
+CREATE TABLE IF NOT EXISTS icon_previous_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    city        TEXT NOT NULL,
+    model       TEXT NOT NULL,  -- icon_seamless
+    date        TEXT NOT NULL,  -- UTC day, YYYY-MM-DD
+    fetched_at  TEXT NOT NULL,  -- UTC ISO8601
+    data        TEXT NOT NULL,  -- {"time": [24], "previous_day0": [24], ..., "previous_day6": [24]}
+    UNIQUE (city, model, date)
+);
