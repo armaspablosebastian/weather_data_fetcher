@@ -42,7 +42,7 @@ def _fetch_observations(icao_codes: list[str], hours: int) -> list[dict]:
             if resp.ok:
                 break
             logger.warning("[METAR-neon] API error %s (try %d/3): %s", resp.status_code, attempt + 1,
-                           resp.text[:200].replace("\n", " "))
+                           " ".join(resp.text[:300].split())[:200])  # error pages carry \r: keep the log line readable
             time.sleep(3 * (attempt + 1))
         resp.raise_for_status()
         data = resp.json()
@@ -60,13 +60,15 @@ class MetarService:
     async def run(self) -> None:
         hours = HOURS_FIRST
         while True:
+            started = time.monotonic()
             try:
                 if await self._fetch_and_store(hours):
                     hours = HOURS  # keep asking for 24 h until one pass works
             except Exception:
                 # never let an error escape: it would take down the whole gather()
                 logger.exception("[METAR-neon] pass failed")
-            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            # one pass per minute, not one minute after each pass ends
+            await asyncio.sleep(max(5.0, POLL_INTERVAL_SECONDS - (time.monotonic() - started)))
 
     async def _fetch_and_store(self, hours: int = HOURS) -> bool:
         """One pass. Returns False if AWC could not be read."""
@@ -86,20 +88,20 @@ class MetarService:
             logger.exception("[METAR-neon] failed to fetch observations")
             return False
 
-        new_count = 0
+        candidates = []
         for obs in observations:
-            icao = obs.get("icaoId")
-            if not icao:
-                continue
+            icao, report_time = obs.get("icaoId"), obs.get("reportTime")
+            if icao in icao_by_city and report_time:
+                candidates.append(obs)
+        # one query to drop what we already have, instead of one INSERT per observation
+        stored = await self.db.existing_observations([(o["icaoId"], o["reportTime"]) for o in candidates])
 
-            city = icao_by_city.get(icao)
-            if not city:
+        new_count = 0
+        for obs in candidates:
+            icao, reportTime = obs["icaoId"], obs["reportTime"]
+            if (icao, reportTime) in stored:
                 continue
-
-            reportTime = obs.get("reportTime")
-            if not reportTime:
-                continue
-
+            city = icao_by_city[icao]
             temp = obs.get("temp")
 
             added = await self.db.add_observation(

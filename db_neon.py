@@ -117,6 +117,21 @@ class Database:
         )
         return result == "INSERT 0 1"
 
+    async def existing_observations(self, keys: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Of the given (icao, report_time) pairs, return those already stored (one query)."""
+        if not keys:
+            return set()
+        rows = await self._pool.fetch(
+            """
+            SELECT o.icao, o.report_time
+            FROM metar_observations o
+            JOIN unnest($1::text[], $2::text[]) AS k(icao, report_time)
+              ON o.icao = k.icao AND o.report_time = k.report_time
+            """,
+            [k[0] for k in keys], [k[1] for k in keys],
+        )
+        return {(r["icao"], r["report_time"]) for r in rows}
+
     async def get_latest_reportTime(self, icao: str) -> str | None:
         """Return the most recent reportTime stored for a station, or None."""
         return await self._pool.fetchval(
