@@ -132,6 +132,49 @@ class Database:
         )
         return {(r["icao"], r["report_time"]) for r in rows}
 
+    async def add_observations(self, rows: list[tuple[str, str, str, float | None, str]]) -> int:
+        """Bulk insert (city, icao, report_time, temp, data) rows, skipping any (icao, report_time)
+        already stored. Returns how many were new. No notify: meant for backfills."""
+        if not rows:
+            return 0
+        result = await self._pool.execute(
+            """
+            INSERT INTO metar_observations (city, icao, report_time, temp, data)
+            SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::float8[], $5::text[])
+            ON CONFLICT (icao, report_time) DO NOTHING
+            """,
+            *[list(col) for col in zip(*rows)],
+        )
+        return int(result.split()[-1])
+
+    async def observation_keys(self, icao: str) -> tuple[set[str], set[int]]:
+        """report_times and obsTimes (epoch s) already stored for a station: a backfilled report
+        is skipped if either matches, so the same report never ends up twice."""
+        rows = await self._pool.fetch(
+            "SELECT report_time, data::json->>'obsTime' AS obs FROM metar_observations WHERE icao = $1",
+            icao,
+        )
+        return {r["report_time"] for r in rows}, {int(r["obs"]) for r in rows if r["obs"]}
+
+    async def other_station_days(self, city: str, icao: str) -> set[str]:
+        """UTC days (YYYY-MM-DD) on which the city has observations from a different station
+        (e.g. denver: KBKF before it moved to KDEN). A backfill must not mix stations there."""
+        rows = await self._pool.fetch(
+            "SELECT DISTINCT substr(report_time, 1, 10) AS d FROM metar_observations WHERE city = $1 AND icao <> $2",
+            city, icao,
+        )
+        return {r["d"] for r in rows}
+
+    async def delete_old_iem_gapfill(self, icao: str) -> int:
+        """Drop the rows of the old gap-filling script (data.source = 'iem_backfill'): no
+        metarType, US temps in whole °F, unrounded times. backfill_metar.py stores them again
+        in the live format."""
+        result = await self._pool.execute(
+            "DELETE FROM metar_observations WHERE icao = $1 AND data::json->>'source' = 'iem_backfill'",
+            icao,
+        )
+        return int(result.split()[-1])
+
     async def get_latest_reportTime(self, icao: str) -> str | None:
         """Return the most recent reportTime stored for a station, or None."""
         return await self._pool.fetchval(
