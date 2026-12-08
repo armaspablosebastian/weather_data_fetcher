@@ -175,6 +175,7 @@ class IconService:
         logger.info("[%s] new runs for %d/%d cities", v.tag, len(todo), len(cities))
         fetched_at = datetime.now(timezone.utc).isoformat()
         stored_n = 0
+        stored_cities = []
 
         # fetch and insert batch by batch, so a failure keeps what was already stored
         for i in range(0, len(todo), v.batch):
@@ -203,6 +204,12 @@ class IconService:
                     data=json.dumps(d),
                 ):
                     stored_n += 1
+                    stored_cities.append(c["city"])
 
+        if stored_n:
+            await self.db.notify(
+                "icon", tabla=v.table, modelo=v.model, guardado=fetched_at,
+                corridas=runs, ciudades=stored_cities,
+            )
         logger.info("[%s] done — %d rows stored", v.tag, stored_n)
         return stored_n

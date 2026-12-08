@@ -127,4 +127,8 @@ class OpenMeteoService:
             )
             logger.info("[OpenMeteo-neon] stored forecast for %s", city)
 
+        await self.db.notify(
+            "openmeteo", tabla="openmeteo_forecasts", modelo=MODEL, run=run_iso,
+            guardado=fetched_at, filas=len(results),
+        )
         logger.info("[OpenMeteo-neon] done — %d cities stored", len(results))

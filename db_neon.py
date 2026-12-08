@@ -7,10 +7,19 @@ Connection string is read from postgress.txt, or the DATABASE_URL env var
 if set (takes priority).
 """
 
+import json
+import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import asyncpg
+
+logger = logging.getLogger(__name__)
+
+# Postgres channel where every new piece of data is announced (see docs/novedades.md).
+CHANNEL = "novedades"
+NOTIFY_MAX_BYTES = 7900  # Postgres limit is 8000 bytes per payload
 
 SCHEMA_PATH = Path(__file__).parent / "schema_postgres.sql"
 CREDS_FILE = Path(__file__).parent / "postgress.txt"
@@ -207,3 +216,17 @@ class Database:
             model, since,
         )
         return {r["run_time"]: set(r["cities"]) for r in rows}
+
+    # --- novedades (LISTEN/NOTIFY) ---
+
+    async def notify(self, tipo: str, **fields) -> None:
+        """Announce new data on CHANNEL. Never raises: storing matters more than the notice."""
+        payload = json.dumps({"tipo": tipo, "enviado": datetime.now(timezone.utc).isoformat(), **fields},
+                             default=str, ensure_ascii=False)
+        if len(payload.encode()) > NOTIFY_MAX_BYTES:
+            logger.warning("[novedades] %s notice too big (%d bytes), sent without details", tipo, len(payload))
+            payload = json.dumps({"tipo": tipo, "enviado": datetime.now(timezone.utc).isoformat(), "recortado": True})
+        try:
+            await self._pool.execute("SELECT pg_notify($1, $2)", CHANNEL, payload)
+        except Exception:
+            logger.exception("[novedades] notify failed (%s)", tipo)

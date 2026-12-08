@@ -103,6 +103,12 @@ class EcmwfService:
                 fetched_at=fetched_at, origin=origin, horizon=STEPS[-1], data=json.dumps(payload),
             ):
                 stored += 1
+        if stored:
+            await self.db.notify(
+                "ecmwf", tabla="ecmwf_ens_forecasts", modelo=eod.MODEL, run=run.isoformat(),
+                publicado=published_at, guardado=fetched_at, origen=origin, filas=stored,
+                segundos=round(res.seconds, 1),
+            )
         mb = {k: round(v / 1e6) for k, v in res.bytes_by_source.items()}
         logger.info("[ECMWF] run %s: %d rows, %d members, %.0f s, MB %s", run.isoformat(), stored,
                     len(res.members), res.seconds, mb)
