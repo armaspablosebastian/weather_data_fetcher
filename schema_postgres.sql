@@ -70,3 +70,19 @@ CREATE TABLE IF NOT EXISTS icon_previous_runs (
     data        TEXT NOT NULL,  -- {"time": [24], "previous_day0": [24], ..., "previous_day6": [24]}
     UNIQUE (city, model, date)
 );
+
+-- ECMWF IFS ENS 0.25° downloaded directly from ECMWF open data (services/ecmwf_neon.py live,
+-- backfill_ecmwf.py history). One row per city and run, with every member and step interpolated
+-- to the station (see docs/ecmwf.md).
+CREATE TABLE IF NOT EXISTS ecmwf_ens_forecasts (
+    id            BIGSERIAL PRIMARY KEY,
+    city          TEXT NOT NULL,
+    model         TEXT NOT NULL,  -- ifs025_ens
+    run_time      TEXT NOT NULL,  -- UTC ISO8601, initialisation of the run
+    published_at  TEXT,           -- UTC ISO8601, when we first saw the run on the source (NULL in backfill)
+    fetched_at    TEXT NOT NULL,  -- UTC ISO8601, when this row was written
+    origin        TEXT NOT NULL,  -- live | catchup | backfill
+    horizon       INTEGER NOT NULL,  -- last step stored, hours from run_time
+    data          TEXT NOT NULL,  -- JSON: steps, valid_time, members, mx2t3 [step][member] in °C, ...
+    UNIQUE (city, model, run_time)
+);

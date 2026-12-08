@@ -41,10 +41,11 @@ class Database:
         self._dsn = dsn or _load_dsn()
         self._pool: asyncpg.Pool | None = None
 
-    async def connect(self) -> None:
+    async def connect(self, apply_schema: bool = True) -> None:
         self._pool = await asyncpg.create_pool(self._dsn)
-        async with self._pool.acquire() as conn:
-            await conn.execute(SCHEMA_PATH.read_text())
+        if apply_schema:
+            async with self._pool.acquire() as conn:
+                await conn.execute(SCHEMA_PATH.read_text())
 
     async def close(self) -> None:
         if self._pool:
@@ -168,3 +169,41 @@ class Database:
             """,
             model,
         )
+
+    # --- ecmwf_ens_forecasts ---
+
+    async def add_ecmwf_forecast(
+        self,
+        city: str,
+        model: str,
+        run_time: str,
+        published_at: str | None,
+        fetched_at: str,
+        origin: str,
+        horizon: int,
+        data: str,
+    ) -> bool:
+        """Insert one city/run of the ECMWF ENS. Returns True if it was new."""
+        result = await self._pool.execute(
+            """
+            INSERT INTO ecmwf_ens_forecasts
+                (city, model, run_time, published_at, fetched_at, origin, horizon, data)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (city, model, run_time) DO NOTHING
+            """,
+            city, model, run_time, published_at, fetched_at, origin, horizon, data,
+        )
+        return result == "INSERT 0 1"
+
+    async def get_ecmwf_cities_by_run(self, model: str, since: str | None = None) -> dict[str, set[str]]:
+        """{run_time: {cities stored}} for an ECMWF model, optionally from `since` on."""
+        rows = await self._pool.fetch(
+            """
+            SELECT run_time, array_agg(city) AS cities
+            FROM ecmwf_ens_forecasts
+            WHERE model = $1 AND ($2::text IS NULL OR run_time >= $2)
+            GROUP BY run_time
+            """,
+            model, since,
+        )
+        return {r["run_time"]: set(r["cities"]) for r in rows}

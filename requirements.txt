@@ -3,3 +3,5 @@ aiosqlite
 timezonefinder
 asyncpg
 loguru
+eccodes
+numpy
