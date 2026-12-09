@@ -12,7 +12,7 @@ from db_neon import Database
 from polymarket import extract_icao, get_active_temperature_markets
 from services.metar_neon import MetarService
 from services.ecmwf_neon import EcmwfService
-from services.icon_neon import ICON_DETERMINISTIC, ICON_ENSEMBLE, IconService
+from services.models_neon import DETERMINISTIC, ICON_ENSEMBLE, ModelService
 from services.openmeteo_neon import OpenMeteoService
 
 logging.basicConfig(
@@ -65,16 +65,14 @@ async def main() -> None:
     await db.connect()
     openmeteo = OpenMeteoService(db)
     metar = MetarService(db)
-    icon = IconService(db, ICON_DETERMINISTIC)
-    icon_eps = IconService(db, ICON_ENSEMBLE)
+    models = [ModelService(db, v) for v in DETERMINISTIC + [ICON_ENSEMBLE]]
     ecmwf = EcmwfService(db)
     try:
         await asyncio.gather(
             run_markets(db),
             openmeteo.run(),
             metar.run(),
-            icon.run(),
-            icon_eps.run(),
+            *(m.run() for m in models),
             ecmwf.run(),
         )
     finally:

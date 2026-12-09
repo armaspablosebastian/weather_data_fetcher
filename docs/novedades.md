@@ -9,7 +9,7 @@ Todos son JSON con `tipo` y `enviado` (hora UTC del aviso). Se mandan **después
 | `tipo` | Cuándo | Campos |
 |---|---|---|
 | `ecmwf` | Al terminar de guardar una corrida del ENS (todas las ciudades) | `tabla`, `modelo`, `run`, `publicado` (cuándo apareció en ECMWF; null al ponerse al día), `guardado`, `origen` (`live` / `catchup`), `filas`, `segundos` |
-| `icon` | En cada pasada de ICON que guardó algo (determinístico y ensamble, por separado) | `tabla`, `modelo`, `guardado`, `corridas` (inicio y disponibilidad por dominio), `ciudades` |
+| `icon`, `gfs`, `ukmo`, `gem` | En cada pasada de ese modelo que guardó algo (ICON determinístico y ensamble, por separado). Ver [deterministas.md](deterministas.md) | `tabla`, `modelo`, `guardado`, `corridas` (inicio y disponibilidad por dominio), `ciudades` |
 | `openmeteo` | Al guardar una corrida de ECMWF vía Open-Meteo | `tabla`, `modelo`, `run`, `guardado`, `filas` |
 | `metar` | Por cada observación nueva | `tabla`, `city`, `icao`, `report_time`, `temp`, `metar_type` (`METAR` / `SPECI`), `receipt_time`, `raw` |
 

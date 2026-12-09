@@ -25,13 +25,13 @@ SCHEMA_PATH = Path(__file__).parent / "schema_postgres.sql"
 CREDS_FILE = Path(__file__).parent / "postgress.txt"
 
 
-ICON_TABLES = {"icon_forecasts", "icon_ensemble_forecasts"}
+MODEL_TABLES = {"deterministic_forecasts", "icon_ensemble_forecasts"}
 
 
-def _check_icon_table(table: str) -> None:
+def _check_model_table(table: str) -> None:
     # table names can't be bound as query parameters, so only allow known ones
-    if table not in ICON_TABLES:
-        raise ValueError(f"unknown ICON table: {table}")
+    if table not in MODEL_TABLES:
+        raise ValueError(f"unknown model table: {table}")
 
 
 def _load_dsn() -> str:
@@ -186,11 +186,11 @@ class Database:
             icao,
         )
 
-    # --- icon_forecasts / icon_ensemble_forecasts ---
+    # --- deterministic_forecasts / icon_ensemble_forecasts (services/models_neon.py) ---
 
-    async def get_latest_icon_runs(self, table: str, model: str) -> dict[str, str]:
-        """Return {city: latest last_run_availability_time} stored for an ICON model."""
-        _check_icon_table(table)
+    async def get_latest_model_runs(self, table: str, model: str) -> dict[str, str]:
+        """Return {city: latest last_run_availability_time} stored for a model."""
+        _check_model_table(table)
         rows = await self._pool.fetch(
             f"""
             SELECT city, max(last_run_availability_time) AS latest
@@ -202,7 +202,7 @@ class Database:
         )
         return {r["city"]: r["latest"] for r in rows}
 
-    async def add_icon_forecast(
+    async def add_model_forecast(
         self,
         table: str,
         city: str,
@@ -213,8 +213,8 @@ class Database:
         horizon: int,
         data: str,
     ) -> bool:
-        """Insert an ICON forecast row. Returns True if it was new."""
-        _check_icon_table(table)
+        """Insert a model forecast row. Returns True if it was new."""
+        _check_model_table(table)
         result = await self._pool.execute(
             f"""
             INSERT INTO {table}

@@ -32,21 +32,22 @@ CREATE TABLE IF NOT EXISTS openmeteo_forecasts (
     UNIQUE (city, model, last_run_availability_time)
 );
 
--- DWD ICON forecasts from Open-Meteo (services/icon_neon.py). One row per city
--- each time a run of any domain covering it (global / EU / D2) becomes available.
-CREATE TABLE IF NOT EXISTS icon_forecasts (
+-- Deterministic model forecasts from Open-Meteo (services/models_neon.py): icon_seamless,
+-- gfs_seamless, ukmo_seamless, gem_seamless. One row per city and model each time a run of
+-- any domain of that model covering the city becomes available. See docs/deterministas.md.
+CREATE TABLE IF NOT EXISTS deterministic_forecasts (
     id                            BIGSERIAL PRIMARY KEY,
     city                          TEXT NOT NULL,
-    model                         TEXT NOT NULL,  -- icon_seamless
+    model                         TEXT NOT NULL,  -- icon_seamless, gfs_seamless, ukmo_seamless, gem_seamless
     fetched_at                    TEXT NOT NULL,  -- UTC ISO8601
     last_run_initialisation_time TEXT NOT NULL,  -- UTC ISO8601, most recent domain
     last_run_availability_time   TEXT NOT NULL,  -- UTC ISO8601
     horizon                       INTEGER NOT NULL,  -- forecast_days from today 00 UTC
-    data                          TEXT NOT NULL,  -- full JSON response + icon_runs
+    data                          TEXT NOT NULL,  -- full JSON response + runs (per domain)
     UNIQUE (city, model, last_run_availability_time)
 );
 
--- Same as icon_forecasts for the ensemble (control + temperature_2m_memberNN).
+-- ICON ensemble (control + temperature_2m_memberNN), same columns as deterministic_forecasts.
 CREATE TABLE IF NOT EXISTS icon_ensemble_forecasts (
     id                            BIGSERIAL PRIMARY KEY,
     city                          TEXT NOT NULL,
@@ -59,15 +60,16 @@ CREATE TABLE IF NOT EXISTS icon_ensemble_forecasts (
     UNIQUE (city, model, last_run_availability_time)
 );
 
--- ICON history from Open-Meteo's Previous Runs API (backfill_icon.py). One row per
--- city and complete UTC day: what icon_seamless forecast for each hour 0..6 days ahead.
-CREATE TABLE IF NOT EXISTS icon_previous_runs (
+-- Deterministic model history from Open-Meteo's Previous Runs API (backfill_deterministic.py).
+-- One row per city, model and complete UTC day: what the model forecast for each hour
+-- 0..N days ahead (N = 6 for ICON, 7 for GFS, UKMO and GEM).
+CREATE TABLE IF NOT EXISTS deterministic_previous_runs (
     id          BIGSERIAL PRIMARY KEY,
     city        TEXT NOT NULL,
-    model       TEXT NOT NULL,  -- icon_seamless
+    model       TEXT NOT NULL,  -- icon_seamless, gfs_seamless, ukmo_seamless, gem_seamless
     date        TEXT NOT NULL,  -- UTC day, YYYY-MM-DD
     fetched_at  TEXT NOT NULL,  -- UTC ISO8601
-    data        TEXT NOT NULL,  -- {"time": [24], "previous_day0": [24], ..., "previous_day6": [24]}
+    data        TEXT NOT NULL,  -- {"time": [24], "previous_day0": [24], ..., "previous_dayN": [24]}
     UNIQUE (city, model, date)
 );
 
