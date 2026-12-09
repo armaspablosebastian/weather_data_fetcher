@@ -210,6 +210,7 @@ class ModelService:
         self.db = db
         self.v = variant
         self._coverage: dict[tuple[str, str], bool] = {}  # (probe model, city) -> covered
+        self._probed = False  # probed some city in this pass
 
     async def run(self) -> None:
         while True:
@@ -228,9 +229,14 @@ class ModelService:
         key = (coverage, c["city"])
         if key not in self._coverage:  # once per city and process
             self._coverage[key] = await asyncio.to_thread(_probe, coverage, c["lat"], c["lon"])
-            logger.info("[%s] %s %s covered by %s", self.v.tag, c["city"],
-                        "is" if self._coverage[key] else "is not", coverage)
+            self._probed = True
         return self._coverage[key]
+
+    def _log_coverage(self) -> None:
+        """One line per model with how many cities each regional domain covers."""
+        probes = [cov for cov in self.v.domains.values() if isinstance(cov, str)]
+        parts = [f"{p} {sum(ok for (q, _), ok in self._coverage.items() if q == p)} cities" for p in probes]
+        logger.info("[%s] regional: %s", self.v.tag, ", ".join(parts))
 
     async def _check_once(self) -> int:
         v = self.v
@@ -243,12 +249,15 @@ class ModelService:
         stored = await self.db.get_latest_model_runs(v.table, v.model)
 
         todo = []
+        self._probed = False
         for c in cities:
             city_runs = {d: r for d, r in runs.items() if await self._covers(v.domains[d], c)}
             avail = max(r["avail"] for r in city_runs.values())
             prev = stored.get(c["city"])
             if prev is None or datetime.fromisoformat(avail) > datetime.fromisoformat(prev):
                 todo.append((c, city_runs, avail))
+        if self._probed:
+            self._log_coverage()
 
         if not todo:
             logger.info("[%s] no new runs (%d cities)", v.tag, len(cities))
