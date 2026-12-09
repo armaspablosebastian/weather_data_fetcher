@@ -46,6 +46,20 @@ ROOTS = {
     "gcs": "https://storage.googleapis.com/ecmwf-open-data",
 }
 MODEL = "ifs025_ens"          # value stored in the `model` column
+
+# Steps stored per run (hours from the run's init time; mx2t3 = max over the 3 h before).
+# The table has to let a consumer use, at any moment, the newest run already published to
+# forecast a whole local day up to ~3 days ahead. Worst case for the history, where only
+# 00z/12z exist: the newest published run can be 12 h old plus 8h40 of publication delay
+# (7h40 since Oct 2025) = 20h40; a day whose local midnight is 72 h after that moment ends
+# 96 h after it; plus up to 3 h so the last 3-hour window closes after the local midnight:
+# 20h40 + 96 + 3 = 119h40 <= 120. Zenith's longest lead today is 48 h, so 120 also leaves
+# room for later reading the lead loosely (it snaps real leads to the nearest bucket).
+MAX_STEP = 120
+STEPS = list(range(3, MAX_STEP + 1, 3))
+# Live collection is two-phase: the bot needs D0..D+2, which 72 h covers from any run, as
+# fast as possible; the rest of the steps are appended to the same rows right after.
+FAST_MAX_STEP = 72
 HTTP_TIMEOUT = 60
 HTTP_RETRIES = 4
 
@@ -237,6 +251,28 @@ def city_payload(res: RunResult, name: str, lat: float, lon: float) -> dict:
         **{p: [[None if np.isnan(x) else round(float(x), 2) for x in r] for r in res.values[p][name]]
            for p in res.params},
     }
+
+
+def extend_payload(old: dict, new: dict) -> dict:
+    """`old` (a stored row's JSON) with the steps of `new` that it lacks appended, members
+    aligned by number (a member missing on one side stays None)."""
+    have = set(old["steps"])
+    add = [k for k, s in enumerate(new["steps"]) if s not in have]
+    members = sorted(set(old["members"]) | set(new["members"]))
+    out = dict(old, members=members)
+    params = [p for p in new if isinstance(new[p], list) and p not in ("steps", "valid_time", "members")]
+    for p in params:
+        oc = {m: j for j, m in enumerate(old["members"])}
+        nc = {m: j for j, m in enumerate(new["members"])}
+        rows = [[r[oc[m]] if m in oc else None for m in members] for r in old.get(p, [])]
+        rows += [[new[p][k][nc[m]] if m in nc else None for m in members] for k in add]
+        out[p] = rows
+    out["steps"] = old["steps"] + [new["steps"][k] for k in add]
+    out["valid_time"] = old["valid_time"] + [new["valid_time"][k] for k in add]
+    order = sorted(range(len(out["steps"])), key=lambda i: out["steps"][i])
+    for key in ["steps", "valid_time"] + params:
+        out[key] = [out[key][i] for i in order]
+    return out
 
 
 def latest_scheduled_run(now: datetime | None = None, schedule: dict | None = None) -> datetime:

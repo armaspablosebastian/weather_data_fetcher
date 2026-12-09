@@ -266,18 +266,38 @@ class Database:
         )
         return result == "INSERT 0 1"
 
-    async def get_ecmwf_cities_by_run(self, model: str, since: str | None = None) -> dict[str, set[str]]:
-        """{run_time: {cities stored}} for an ECMWF model, optionally from `since` on."""
+    async def get_ecmwf_horizons(self, model: str, since: str | None = None) -> dict[str, dict[str, int]]:
+        """{run_time: {city: horizon}} for an ECMWF model, optionally from `since` on."""
         rows = await self._pool.fetch(
             """
-            SELECT run_time, array_agg(city) AS cities
+            SELECT run_time, city, horizon
             FROM ecmwf_ens_forecasts
             WHERE model = $1 AND ($2::text IS NULL OR run_time >= $2)
-            GROUP BY run_time
             """,
             model, since,
         )
-        return {r["run_time"]: set(r["cities"]) for r in rows}
+        out: dict[str, dict[str, int]] = {}
+        for r in rows:
+            out.setdefault(r["run_time"], {})[r["city"]] = r["horizon"]
+        return out
+
+    async def extend_ecmwf_forecast(self, city: str, model: str, run_time: str, new: dict, merge) -> bool:
+        """Append to a stored row the steps of `new` it lacks: data = merge(old, new), horizon =
+        its last step. fetched_at and published_at keep the first write. Returns True if the
+        row grew."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT data, horizon FROM ecmwf_ens_forecasts WHERE city = $1 AND model = $2 AND run_time = $3 FOR UPDATE",
+                city, model, run_time,
+            )
+            if row is None or row["horizon"] >= max(new["steps"]):
+                return False
+            data = merge(json.loads(row["data"]), new)
+            await conn.execute(
+                "UPDATE ecmwf_ens_forecasts SET data = $4, horizon = $5 WHERE city = $1 AND model = $2 AND run_time = $3",
+                city, model, run_time, json.dumps(data), max(data["steps"]),
+            )
+            return True
 
     # --- novedades (LISTEN/NOTIFY) ---
 

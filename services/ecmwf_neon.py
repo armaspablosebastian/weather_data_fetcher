@@ -12,10 +12,14 @@ Cycle:
   2. Every POLL_SECONDS, HEAD the .index of the last step we need on data.ecmwf.int and on
      GCS. data.ecmwf.int releases the whole run at once at the scheduled time; the GCS
      mirror copies file by file over the next ~6 min.
-  3. As soon as one has it, download mx2t3 for all members and steps (GCS for the steps it
-     already has, ECMWF for the rest) and insert. published_at = when we first saw it.
-On startup, if the latest published run is missing it is downloaded right away (origin
-'catchup', published_at NULL). See docs/ecmwf.md.
+  3. As soon as one has it, download mx2t3 for all members and steps up to FAST_MAX_STEP
+     (72 h: D0..D+2 for every city; GCS for the steps it already has, ECMWF for the rest),
+     insert and notify. published_at = when we first saw it.
+  4. Then download the remaining steps up to MAX_STEP (120 h) and append them to the same
+     rows (horizon goes from 72 to 120). If this fails, the rows stay at 72 and the next
+     catch-up or backfill_ecmwf.py completes them.
+On startup, if the latest published run is missing or incomplete it is downloaded right
+away (origin 'catchup', published_at NULL). See docs/ecmwf.md.
 """
 
 import asyncio
@@ -31,7 +35,7 @@ from services import ecmwf_opendata as eod
 logger = logging.getLogger(__name__)
 
 PARAMS = ["mx2t3"]                 # max 2 m temperature over the previous 3 h
-STEPS = list(range(3, 73, 3))      # 3..72 h: covers D0..D+2 for every city
+FAST_STEPS = [s for s in eod.STEPS if s <= eod.FAST_MAX_STEP]
 WAKE_EARLY = timedelta(minutes=3)
 POLL_SECONDS = 5
 GIVE_UP_AFTER = timedelta(hours=3)  # past the schedule: skip the run and wait for the next
@@ -56,9 +60,9 @@ class EcmwfService:
 
     async def _catch_up(self) -> None:
         run = eod.latest_scheduled_run()
-        done = await self.db.get_ecmwf_cities_by_run(eod.MODEL, run.isoformat())
+        stored = (await self.db.get_ecmwf_horizons(eod.MODEL, run.isoformat())).get(run.isoformat(), {})
         cities = await self.db.get_cities()
-        if cities and not {c["city"] for c in cities} <= done.get(run.isoformat(), set()):
+        if cities and any(stored.get(c["city"], 0) < eod.MAX_STEP for c in cities):
             logger.info("[ECMWF] catching up run %s", run.isoformat())
             await self._fetch_and_store(run, published_at=None, origin="catchup")
 
@@ -71,7 +75,7 @@ class EcmwfService:
             logger.info("[ECMWF] next run %s due at %s, sleeping %.0f min", run.isoformat(), due.isoformat(), wait / 60)
             await asyncio.sleep(wait)
 
-        last = STEPS[-1]
+        last = FAST_STEPS[-1]
         while True:
             for src in ("ecmwf", "gcs"):
                 if await asyncio.to_thread(eod.exists, src, run, "enfo", last):
@@ -90,9 +94,25 @@ class EcmwfService:
         if not cities:
             logger.info("[ECMWF] no cities yet, skipping")
             return 0
-        points = eod.Points([c["city"] for c in cities],
-                            np.array([c["lat"] for c in cities]), np.array([c["lon"] for c in cities]))
-        res = await asyncio.to_thread(eod.fetch_run, run, STEPS, PARAMS, points, ("gcs", "ecmwf"))
+        have = (await self.db.get_ecmwf_horizons(eod.MODEL, run.isoformat())).get(run.isoformat(), {})
+        new = [c for c in cities if c["city"] not in have]
+        stored = 0
+        if new:
+            stored = await self._phase1(run, new, published_at, origin)
+        horizon = {c["city"]: have.get(c["city"], FAST_STEPS[-1]) for c in cities}
+        short = [c for c in cities if horizon[c["city"]] < eod.MAX_STEP]
+        if short:
+            await self._phase2(run, short, [s for s in eod.STEPS if s > min(horizon[c["city"]] for c in short)])
+        return stored
+
+    @staticmethod
+    def _points(cities: list[dict]) -> eod.Points:
+        return eod.Points([c["city"] for c in cities],
+                          np.array([c["lat"] for c in cities]), np.array([c["lon"] for c in cities]))
+
+    async def _phase1(self, run: datetime, cities: list[dict], published_at: str | None, origin: str) -> int:
+        """What the bot needs, as fast as possible: steps up to 72 h, insert and notify."""
+        res = await asyncio.to_thread(eod.fetch_run, run, FAST_STEPS, PARAMS, self._points(cities), ("gcs", "ecmwf"))
         fetched_at = datetime.now(timezone.utc).isoformat()
         stored = 0
         for c in cities:
@@ -100,7 +120,7 @@ class EcmwfService:
             payload["timing"] = {"seconds": round(res.seconds, 1), "bytes": res.bytes_by_source}
             if await self.db.add_ecmwf_forecast(
                 city=c["city"], model=eod.MODEL, run_time=run.isoformat(), published_at=published_at,
-                fetched_at=fetched_at, origin=origin, horizon=STEPS[-1], data=json.dumps(payload),
+                fetched_at=fetched_at, origin=origin, horizon=FAST_STEPS[-1], data=json.dumps(payload),
             ):
                 stored += 1
         if stored:
@@ -110,6 +130,23 @@ class EcmwfService:
                 segundos=round(res.seconds, 1),
             )
         mb = {k: round(v / 1e6) for k, v in res.bytes_by_source.items()}
-        logger.info("[ECMWF] run %s: %d rows, %d members, %.0f s, MB %s", run.isoformat(), stored,
-                    len(res.members), res.seconds, mb)
+        logger.info("[ECMWF] run %s: %d rows up to %dh, %d members, %.0f s, MB %s", run.isoformat(), stored,
+                    FAST_STEPS[-1], len(res.members), res.seconds, mb)
         return stored
+
+    async def _phase2(self, run: datetime, cities: list[dict], steps: list[int]) -> None:
+        """The remaining steps, appended to the rows already stored."""
+        try:
+            res = await asyncio.to_thread(eod.fetch_run, run, steps, PARAMS, self._points(cities), ("gcs", "ecmwf"))
+            extended = 0
+            for c in cities:
+                payload = eod.city_payload(res, c["city"], c["lat"], c["lon"])
+                if await self.db.extend_ecmwf_forecast(c["city"], eod.MODEL, run.isoformat(), payload,
+                                                       eod.extend_payload):
+                    extended += 1
+            mb = {k: round(v / 1e6) for k, v in res.bytes_by_source.items()}
+            logger.info("[ECMWF] run %s: %d rows extended to %dh, %.0f s, MB %s", run.isoformat(), extended,
+                        steps[-1], res.seconds, mb)
+        except Exception:
+            logger.exception("[ECMWF] run %s: extension to %dh failed, rows keep their horizon "
+                             "(next catch-up or backfill_ecmwf.py completes them)", run.isoformat(), steps[-1])
