@@ -149,9 +149,13 @@ class Database:
 
     async def observation_keys(self, icao: str) -> tuple[set[str], set[int]]:
         """report_times and obsTimes (epoch s) already stored for a station: a backfilled report
-        is skipped if either matches, so the same report never ends up twice."""
+        is skipped if either matches, so the same report never ends up twice. Rows of the old
+        gap-filling script don't count: they get replaced (delete_old_iem_gapfill)."""
         rows = await self._pool.fetch(
-            "SELECT report_time, data::json->>'obsTime' AS obs FROM metar_observations WHERE icao = $1",
+            """
+            SELECT report_time, data::json->>'obsTime' AS obs FROM metar_observations
+            WHERE icao = $1 AND data::json->>'source' IS DISTINCT FROM 'iem_backfill'
+            """,
             icao,
         )
         return {r["report_time"] for r in rows}, {int(r["obs"]) for r in rows if r["obs"]}

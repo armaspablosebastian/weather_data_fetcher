@@ -88,10 +88,14 @@ def fetch_iem(icao: str, start: date, end: date) -> list[tuple[datetime, str]]:
         "report_type": [3, 4],
     }
     for attempt in range(5):
-        resp = requests.get(IEM_URL, params=params, timeout=300)
-        if resp.ok and not resp.text.startswith("Too many"):
-            break
-        logger.warning("IEM %s (try %d/5): %s", resp.status_code, attempt + 1, " ".join(resp.text[:200].split()))
+        try:
+            resp = requests.get(IEM_URL, params=params, timeout=300)
+            if resp.ok and not resp.text.startswith("Too many"):
+                break
+            problem = f"{resp.status_code} {' '.join(resp.text[:200].split())}"
+        except requests.RequestException as e:  # connection dropped mid-answer, timeout...
+            problem = f"{type(e).__name__}: {e}"
+        logger.warning("IEM %s %s..%s (try %d/5): %s", icao, start, end, attempt + 1, problem[:300])
         time.sleep(30 * (attempt + 1))
     else:
         raise RuntimeError(f"IEM keeps failing for {icao} {start}..{end}")
@@ -127,6 +131,7 @@ async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--start", default=DEFAULT_START)
     ap.add_argument("--stations", help="comma-separated ICAO subset")
+    ap.add_argument("--from-station", help="resume: skip stations alphabetically before this ICAO")
     ap.add_argument("--dry-run", action="store_true", help="fetch and print a sample, write nothing")
     a = ap.parse_args()
     start = date.fromisoformat(a.start)
@@ -141,20 +146,27 @@ async def main() -> None:
         if a.stations:
             want = {s.strip().upper() for s in a.stations.split(",")}
             stations = {i: c for i, c in stations.items() if i in want}
+        if a.from_station:
+            stations = {i: c for i, c in stations.items() if i >= a.from_station.strip().upper()}
 
         total = deleted = 0
+        failed = []
         end = date.today() + timedelta(days=1)  # IEM's end day is exclusive
         for n, (icao, city) in enumerate(sorted(stations.items()), 1):
             t0 = time.monotonic()
             other_days = await db.other_station_days(city, icao)
-            if not a.dry_run:
-                deleted += await db.delete_old_iem_gapfill(icao)
             have_reports, have_obs = await db.observation_keys(icao)
 
             rows, routines, skipped, d = [], [], 0, start
             while d < end:
                 e = min(d + timedelta(days=CHUNK_DAYS), end)
-                reports = await asyncio.to_thread(fetch_iem, icao, d, e)
+                try:
+                    reports = await asyncio.to_thread(fetch_iem, icao, d, e)
+                except Exception:
+                    logger.exception("[%d/%d] %s (%s): IEM failed for %s..%s, station skipped (re-run it with "
+                                     "--stations %s)", n, len(stations), icao, city, d, e, icao)
+                    failed.append(icao)
+                    break
                 routine = regular_minutes([t for t, _ in reports], (e - d).days)
                 routines.append(sorted(routine))
                 for obs_time, raw in reports:
@@ -165,6 +177,8 @@ async def main() -> None:
                     rows.append(row)
                 d = e
                 time.sleep(PAUSE_SECONDS)
+            if icao in failed:
+                continue  # nothing written or deleted for this station
 
             n_speci = sum('"metarType": "SPECI"' in r[4] for r in rows)
             no_temp = sum(r[3] is None for r in rows)
@@ -175,12 +189,15 @@ async def main() -> None:
                 for r in rows[:2] + rows[-2:]:
                     logger.info("    %s %s %s", r[2], r[3], json.loads(r[4])["rawOb"])
                 continue
+            deleted += await db.delete_old_iem_gapfill(icao)
             added = await db.add_observations(rows)
             total += added
             logger.info("[%d/%d] %s (%s): +%d reports (%d SPECI, %d without temp), %d already there or other "
                         "station (%.0f s)", n, len(stations), icao, city, added, n_speci, no_temp, skipped,
                         time.monotonic() - t0)
         logger.info("done: %d observations added, %d old gap-fill rows replaced", total, deleted)
+        if failed:
+            logger.warning("stations that failed, re-run with: --stations %s", ",".join(failed))
     finally:
         await db.close()
 
