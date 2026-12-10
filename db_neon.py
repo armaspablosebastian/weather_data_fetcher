@@ -160,15 +160,6 @@ class Database:
         )
         return {r["report_time"] for r in rows}, {int(r["obs"]) for r in rows if r["obs"]}
 
-    async def other_station_days(self, city: str, icao: str) -> set[str]:
-        """UTC days (YYYY-MM-DD) on which the city has observations from a different station
-        (e.g. denver: KBKF before it moved to KDEN). A backfill must not mix stations there."""
-        rows = await self._pool.fetch(
-            "SELECT DISTINCT substr(report_time, 1, 10) AS d FROM metar_observations WHERE city = $1 AND icao <> $2",
-            city, icao,
-        )
-        return {r["d"] for r in rows}
-
     async def delete_old_iem_gapfill(self, icao: str) -> int:
         """Drop the rows of the old gap-filling script (data.source = 'iem_backfill'): no
         metarType, US temps in whole °F, unrounded times. backfill_metar.py stores them again

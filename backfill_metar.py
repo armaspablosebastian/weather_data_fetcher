@@ -22,8 +22,10 @@ Rows look like AWC's (checked against AWC on 54 stations: same report times, sam
 
 Per station, from --start to today, it adds only the reports not stored yet: a report is skipped
 if its report_time or its obsTime is already there for that station, so live AWC rows are never
-duplicated nor touched. Days on which the city already has another station's observations are
-skipped too (denver: KBKF until it moved to KDEN), so stations are never mixed.
+duplicated nor touched. Only the stations in cities_seen (each city's current one) are backfilled.
+Rows keep their icao, so a city that changed station (denver: KBKF until 2026-12-08, now KDEN)
+has both in the table; readers pick the current one (Zenith joins on cities_seen.icao). That's why
+the current station is filled even on days that have the old one's observations.
 Before inserting, it deletes that station's rows from the old gap-filling script
 (data.source = 'iem_backfill': no metarType, US temps in whole °F, unrounded times) and stores
 those reports again in this format.
@@ -154,7 +156,6 @@ async def main() -> None:
         end = date.today() + timedelta(days=1)  # IEM's end day is exclusive
         for n, (icao, city) in enumerate(sorted(stations.items()), 1):
             t0 = time.monotonic()
-            other_days = await db.other_station_days(city, icao)
             have_reports, have_obs = await db.observation_keys(icao)
 
             rows, routines, skipped, d = [], [], 0, start
@@ -171,7 +172,7 @@ async def main() -> None:
                 routines.append(sorted(routine))
                 for obs_time, raw in reports:
                     row = to_row(city, icao, obs_time, raw, routine)
-                    if row[2] in have_reports or int(obs_time.timestamp()) in have_obs or row[2][:10] in other_days:
+                    if row[2] in have_reports or int(obs_time.timestamp()) in have_obs:
                         skipped += 1
                         continue
                     rows.append(row)
@@ -183,8 +184,8 @@ async def main() -> None:
             n_speci = sum('"metarType": "SPECI"' in r[4] for r in rows)
             no_temp = sum(r[3] is None for r in rows)
             if a.dry_run:
-                logger.info("[%d/%d] %s (%s): would add %d reports (%d SPECI, %d without temp), %d already there "
-                            "or other station; routine minutes per chunk %s",
+                logger.info("[%d/%d] %s (%s): would add %d reports (%d SPECI, %d without temp), %d already there; "
+                            "routine minutes per chunk %s",
                             n, len(stations), icao, city, len(rows), n_speci, no_temp, skipped, routines)
                 for r in rows[:2] + rows[-2:]:
                     logger.info("    %s %s %s", r[2], r[3], json.loads(r[4])["rawOb"])
@@ -192,8 +193,8 @@ async def main() -> None:
             deleted += await db.delete_old_iem_gapfill(icao)
             added = await db.add_observations(rows)
             total += added
-            logger.info("[%d/%d] %s (%s): +%d reports (%d SPECI, %d without temp), %d already there or other "
-                        "station (%.0f s)", n, len(stations), icao, city, added, n_speci, no_temp, skipped,
+            logger.info("[%d/%d] %s (%s): +%d reports (%d SPECI, %d without temp), %d already there "
+                        "(%.0f s)", n, len(stations), icao, city, added, n_speci, no_temp, skipped,
                         time.monotonic() - t0)
         logger.info("done: %d observations added, %d old gap-fill rows replaced", total, deleted)
         if failed:
