@@ -8,7 +8,7 @@ Todos son JSON con `tipo` y `enviado` (hora UTC del aviso). Se mandan **después
 
 | `tipo` | Cuándo | Campos |
 |---|---|---|
-| `ecmwf` | Al terminar de guardar una corrida del ENS (todas las ciudades) | `tabla`, `modelo`, `run`, `publicado` (cuándo apareció en ECMWF; null al ponerse al día), `guardado`, `origen` (`live` / `catchup`), `filas`, `segundos` |
+| `ecmwf` | Al terminar de guardar una corrida del ENS (todas las ciudades) | `tabla`, `modelo`, `run`, `publicado` (cuándo apareció en ECMWF; null en el catch-up, que solo avisa si es la corrida más nueva), `guardado`, `origen` (`live` / `catchup`), `filas`, `segundos` |
 | `icon`, `gfs`, `ukmo`, `gem` | En cada pasada de ese modelo que guardó algo (ICON determinístico y ensamble, por separado). Ver [deterministas.md](deterministas.md) | `tabla`, `modelo`, `guardado`, `corridas` (inicio y disponibilidad por dominio), `ciudades` |
 | `openmeteo` | Al guardar una corrida de ECMWF vía Open-Meteo | `tabla`, `modelo`, `run`, `guardado`, `filas` |
 | `metar` | Por cada observación nueva | `tabla`, `city`, `icao`, `report_time`, `temp`, `metar_type` (`METAR` / `SPECI`), `receipt_time`, `raw` |
@@ -35,3 +35,4 @@ await conn.add_listener("novedades", lambda conn, pid, canal, payload: manejar(j
 - **Los avisos no se guardan:** si el consumidor no estaba conectado, se los pierde. Al conectarse o reconectarse, tiene que buscar en las tablas lo más nuevo que todavía no procesó.
 - **Reconexión:** si la conexión se corta (Neon suspendido, red), hay que reconectar. `escuchar_novedades.py` lo hace: detecta el corte con un `SELECT 1` cada 30 s y vuelve a intentar a los 1, 2, 5, 10 y 30 s.
 - **Primera vez del METAR:** con la tabla vacía, la primera pasada guarda las últimas 24 h y avisa por cada observación. Con la tabla llena, solo avisa lo nuevo.
+- **METAR atrasados:** una vez por hora el fetcher pide las últimas 24 h en vez de 3, para guardar los reportes que llegaron tarde a AWC (Lagos suele tardar 3–6 h). Esos avisos traen un `report_time` viejo: mirar `receipt_time` si importa cuándo llegó.

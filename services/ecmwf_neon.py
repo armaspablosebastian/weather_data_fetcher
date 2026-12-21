@@ -18,8 +18,11 @@ Cycle:
   4. Then download the remaining steps up to MAX_STEP (120 h) and append them to the same
      rows (horizon goes from 72 to 120). If this fails, the rows stay at 72 and the next
      catch-up or backfill_ecmwf.py completes them.
-On startup, if the latest published run is missing or incomplete it is downloaded right
-away (origin 'catchup', published_at NULL). See docs/ecmwf.md.
+A download that fails is retried (RETRY_DELAYS) for RETRY_FOR after the schedule, keeping
+origin 'live' and published_at. On startup and after every cycle, the last LOOKBACK_RUNS
+scheduled runs are checked and whatever is missing or short of MAX_STEP is downloaded
+(origin 'catchup', published_at NULL; only the latest run is notified). Older holes are for
+backfill_ecmwf.py. See docs/ecmwf.md.
 """
 
 import asyncio
@@ -39,6 +42,10 @@ FAST_STEPS = [s for s in eod.STEPS if s <= eod.FAST_MAX_STEP]
 WAKE_EARLY = timedelta(minutes=3)
 POLL_SECONDS = 5
 GIVE_UP_AFTER = timedelta(hours=3)  # past the schedule: skip the run and wait for the next
+RETRY_DELAYS = [15, 30, 60, 120, 300]  # seconds between tries of a failed download; the last repeats
+RETRY_FOR = timedelta(hours=2)      # past the schedule: stop retrying, the catch-up takes over
+LOOKBACK_RUNS = 8                   # runs checked by the catch-up (2 days)
+CATCH_UP_MARGIN = timedelta(minutes=10)  # no catch-up download this close to the next run
 
 
 class EcmwfService:
@@ -46,25 +53,40 @@ class EcmwfService:
         self.db = db
 
     async def run(self) -> None:
-        try:
-            await self._catch_up()
-        except Exception:
-            logger.exception("[ECMWF] catch-up failed")
         while True:
+            # never let an error escape: it would take down the whole gather()
+            try:
+                await self._catch_up()
+            except Exception:
+                logger.exception("[ECMWF] catch-up failed")
             try:
                 await self._next_run()
             except Exception:
-                # never let an error escape: it would take down the whole gather()
-                logger.exception("[ECMWF] cycle failed, retrying in 5 min")
+                logger.exception("[ECMWF] cycle failed, the catch-up will retry the run")
                 await asyncio.sleep(300)
 
     async def _catch_up(self) -> None:
-        run = eod.latest_scheduled_run()
-        stored = (await self.db.get_ecmwf_horizons(eod.MODEL, run.isoformat())).get(run.isoformat(), {})
+        """Download what the last LOOKBACK_RUNS runs lack: whole runs, cities, or steps past 72 h."""
         cities = await self.db.get_cities()
-        if cities and any(stored.get(c["city"], 0) < eod.MAX_STEP for c in cities):
+        if not cities:
+            return
+        latest = eod.latest_scheduled_run()
+        next_due = latest + timedelta(hours=6) + eod.PUBLISH_AFTER[(latest.hour + 6) % 24]
+        runs = [latest - timedelta(hours=6 * k) for k in range(LOOKBACK_RUNS)]  # newest first
+        stored = await self.db.get_ecmwf_horizons(eod.MODEL, runs[-1].isoformat())
+        for run in runs:
+            have = stored.get(run.isoformat(), {})
+            if all(have.get(c["city"], 0) >= eod.MAX_STEP for c in cities):
+                continue
+            if datetime.now(timezone.utc) > next_due - CATCH_UP_MARGIN:
+                logger.info("[ECMWF] next run is due, the rest of the catch-up waits")
+                return
             logger.info("[ECMWF] catching up run %s", run.isoformat())
-            await self._fetch_and_store(run, published_at=None, origin="catchup")
+            try:
+                # an old run is history: the listeners must not take it for a new one
+                await self._fetch_and_store(run, published_at=None, origin="catchup", notify=run == latest)
+            except Exception:
+                logger.exception("[ECMWF] catch-up of run %s failed", run.isoformat())
 
     async def _next_run(self) -> None:
         now = datetime.now(timezone.utc)
@@ -82,14 +104,31 @@ class EcmwfService:
                     published_at = datetime.now(timezone.utc)
                     logger.info("[ECMWF] run %s found on %s at %s (%+.0f s from schedule)", run.isoformat(), src,
                                 published_at.strftime("%H:%M:%S"), (published_at - due).total_seconds())
-                    await self._fetch_and_store(run, published_at.isoformat(), origin="live")
+                    await self._store_live(run, published_at.isoformat(), due)
                     return
             if datetime.now(timezone.utc) > due + GIVE_UP_AFTER:
                 logger.warning("[ECMWF] run %s not published %s after schedule, skipped", run.isoformat(), GIVE_UP_AFTER)
                 return
             await asyncio.sleep(POLL_SECONDS)
 
-    async def _fetch_and_store(self, run: datetime, published_at: str | None, origin: str) -> int:
+    async def _store_live(self, run: datetime, published_at: str, due: datetime) -> None:
+        """Download a run just published; a failure is retried instead of losing the run."""
+        attempt = 0
+        while True:
+            try:
+                await self._fetch_and_store(run, published_at, origin="live")
+                return
+            except Exception:
+                if datetime.now(timezone.utc) > due + RETRY_FOR:
+                    raise
+                delay = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+                attempt += 1
+                logger.exception("[ECMWF] run %s: download failed (try %d), retrying in %d s",
+                                 run.isoformat(), attempt, delay)
+                await asyncio.sleep(delay)
+
+    async def _fetch_and_store(self, run: datetime, published_at: str | None, origin: str,
+                               notify: bool = True) -> int:
         cities = await self.db.get_cities()
         if not cities:
             logger.info("[ECMWF] no cities yet, skipping")
@@ -98,7 +137,7 @@ class EcmwfService:
         new = [c for c in cities if c["city"] not in have]
         stored = 0
         if new:
-            stored = await self._phase1(run, new, published_at, origin)
+            stored = await self._phase1(run, new, published_at, origin, notify)
         horizon = {c["city"]: have.get(c["city"], FAST_STEPS[-1]) for c in cities}
         short = [c for c in cities if horizon[c["city"]] < eod.MAX_STEP]
         if short:
@@ -110,7 +149,8 @@ class EcmwfService:
         return eod.Points([c["city"] for c in cities],
                           np.array([c["lat"] for c in cities]), np.array([c["lon"] for c in cities]))
 
-    async def _phase1(self, run: datetime, cities: list[dict], published_at: str | None, origin: str) -> int:
+    async def _phase1(self, run: datetime, cities: list[dict], published_at: str | None, origin: str,
+                      notify: bool = True) -> int:
         """What the bot needs, as fast as possible: steps up to 72 h, insert and notify."""
         res = await asyncio.to_thread(eod.fetch_run, run, FAST_STEPS, PARAMS, self._points(cities), ("gcs", "ecmwf"))
         fetched_at = datetime.now(timezone.utc).isoformat()
@@ -123,7 +163,7 @@ class EcmwfService:
                 fetched_at=fetched_at, origin=origin, horizon=FAST_STEPS[-1], data=json.dumps(payload),
             ):
                 stored += 1
-        if stored:
+        if stored and notify:
             await self.db.notify(
                 "ecmwf", tabla="ecmwf_ens_forecasts", modelo=eod.MODEL, run=run.isoformat(),
                 publicado=published_at, guardado=fetched_at, origen=origin, filas=stored,
@@ -149,4 +189,4 @@ class EcmwfService:
                         steps[-1], res.seconds, mb)
         except Exception:
             logger.exception("[ECMWF] run %s: extension to %dh failed, rows keep their horizon "
-                             "(next catch-up or backfill_ecmwf.py completes them)", run.isoformat(), steps[-1])
+                             "(the catch-up or backfill_ecmwf.py completes them)", run.isoformat(), steps[-1])

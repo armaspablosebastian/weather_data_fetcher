@@ -3,9 +3,13 @@ METAR service (Neon Postgres version).
 
 Fetches the latest observations from aviationweather.gov for all known cities
 and stores new ones in the DB. Polls every minute asking for the last 3 h (fast,
-~25 KB); the first pass after starting asks for 24 h to fill any gap. AWC itself
-shows a METAR 1-8 min after its nominal time depending on the country, so a 1 min
-poll adds at most ~1 min on top of that.
+~25 KB). AWC itself shows a METAR 1-8 min after its nominal time depending on the
+country, so a 1 min poll adds at most ~1 min on top of that.
+
+AWC filters by observation time, so the 3 h window never sees a report that reaches
+AWC later than that (Lagos DNMM often arrives 3-6 h late), nor what was missed while
+AWC or this service was failing. So the first pass after starting, and one pass every
+WIDE_EVERY_SECONDS after that, asks for 24 h.
 """
 
 import asyncio
@@ -22,8 +26,9 @@ logger = logging.getLogger(__name__)
 
 METAR_URL = "https://aviationweather.gov/api/data/metar"
 POLL_INTERVAL_SECONDS = 60
-HOURS_FIRST = 24  # first pass: fill whatever was missed while stopped
+HOURS_FIRST = 24  # wide pass: late reports and whatever was missed while stopped or failing
 HOURS = 3         # regular passes (AWC only accepts whole hours)
+WIDE_EVERY_SECONDS = 3600  # a wide pass this often (11 small requests, ~15 s)
 AWC_MAX_RESULTS = 400  # AWC silently cuts every answer at 400 observations
 # stations per request so an answer stays under that cap (a station sends up to ~2-3 per hour)
 STATIONS_PER_REQUEST = {HOURS_FIRST: 5, HOURS: 25}
@@ -58,12 +63,14 @@ class MetarService:
         self.db = db
 
     async def run(self) -> None:
-        hours = HOURS_FIRST
+        last_wide = None  # when the last wide pass that worked started
         while True:
             started = time.monotonic()
+            wide = last_wide is None or started - last_wide >= WIDE_EVERY_SECONDS
             try:
-                if await self._fetch_and_store(hours):
-                    hours = HOURS  # keep asking for 24 h until one pass works
+                # a wide pass that fails is repeated on the next minute
+                if await self._fetch_and_store(HOURS_FIRST if wide else HOURS) and wide:
+                    last_wide = started
             except Exception:
                 # never let an error escape: it would take down the whole gather()
                 logger.exception("[METAR-neon] pass failed")

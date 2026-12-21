@@ -28,7 +28,11 @@ En el análisis de wallets de Polymarket, el día anterior al evento solo se gan
 El colector se despierta 3 min antes de la hora y hace HEAD cada 5 s al `.index` del paso 72 h, en ECMWF y en Google. Apenas aparece, baja cada paso de Google si ya lo copió y de ECMWF si no, en dos fases:
 
 1. **Pasos 3–72 h** (D0..D+2 para todas las ciudades, lo que necesita el bot): inserta las filas con `horizon` 72 y manda el aviso `ecmwf`.
-2. **Pasos 75–120 h**: los agrega a las mismas filas (`horizon` pasa a 120). Tarda ~26 s más y no demora el aviso. Si falla, las filas quedan en 72 y las completa el próximo catch-up o `backfill_ecmwf.py`.
+2. **Pasos 75–120 h**: los agrega a las mismas filas (`horizon` pasa a 120). Tarda ~26 s más y no demora el aviso. Si falla, las filas quedan en 72 y las completa el catch-up (ver abajo) o `backfill_ecmwf.py`.
+
+**Si la descarga falla:** la fase 1 se reintenta a los 15, 30, 60 y 120 s y después cada 5 min, hasta 2 h después de la hora del calendario; la fila sigue siendo `live` con su `published_at`. Antes, una corrida que fallaba se perdía (pasó con la 00z del 19 y del 20/12/2026).
+
+**Catch-up:** al arrancar y después de cada corrida, el colector revisa las últimas 8 corridas (2 días) y baja lo que falte: corridas enteras, ciudades nuevas o los pasos después de 72 h. Esas filas quedan con `origin` `catchup` y `published_at` NULL. Solo avisa si es la corrida más nueva: las anteriores son historia. No baja nada en los 10 min previos a la próxima corrida. Los huecos más viejos se llenan con `backfill_ecmwf.py`.
 
 **Tiempos medidos:** la fase 1 (24 pasos × 51 miembros, ~380 MB) bajó en 38 s desde Google y en 45 s solo desde ECMWF. Así, la corrida queda en la tabla ~1 min después de publicada. En el servidor puede variar: el log dice cuánto tardó.
 
@@ -48,9 +52,9 @@ Cada campo es global (~310 KB por miembro) y no se puede recortar por región, a
 | `city` | Como en `cities_seen` |
 | `model` | `ifs025_ens` |
 | `run_time` | Inicio de la corrida (UTC). `UNIQUE (city, model, run_time)` |
-| `published_at` | Cuándo vimos la corrida en la fuente por primera vez. Es NULL en el backfill y al ponerse al día al arrancar |
+| `published_at` | Cuándo vimos la corrida en la fuente por primera vez. Es NULL en el backfill y en el catch-up |
 | `fetched_at` | Cuándo se escribió la fila |
-| `origin` | `live`, `catchup` (al arrancar, si faltaba la última corrida) o `backfill` |
+| `origin` | `live`, `catchup` (bajada por el catch-up: al arrancar o después de una descarga que falló) o `backfill` |
 | `horizon` | Último paso guardado: 120 (72 entre la fase 1 y la 2 del vivo) |
 | `data` | JSON: `steps`, `valid_time` (fin de cada ventana de 3 h), `members`, `mx2t3` como matriz `[paso][miembro]` en °C, más `lat`, `lon`, `run` y, en vivo, `timing` (segundos y bytes por fuente) |
 
